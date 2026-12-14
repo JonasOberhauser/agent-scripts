@@ -153,25 +153,16 @@ fn sacrificial_server_pid_as(dir: &Path, name: &str) -> (std::process::Child, St
 /// ours: nothing in a restart may kill it. The by-name fallback once
 /// murdered a production daemon this way; this is that incident as a
 /// standing regression.
-fn fuse_server_named_bystander(dir: &Path) -> std::process::Child {
+fn fuse_server_named_bystander(dir: &std::path::Path) -> std::process::Child {
+    use std::os::unix::fs::PermissionsExt as _;
     let faux = dir.join("fuse-server");
-    std::fs::copy("/usr/bin/sleep", &faux).expect("copy sleep as fuse-server");
-    // ETXTBSY: exec of a file the filesystem still holds from the copy
-    // just before — a classic just-written-then-exec'd transient on
-    // shared-runner storage. Bounded retry rather than a race.
-    for attempt in 0..20 {
-        match Command::new(&faux).arg("120").spawn() {
-            Ok(child) => return child,
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            Err(e) => panic!("spawn bystander named fuse-server (attempt {attempt}): {e}"),
-        }
-    }
-    panic!(
-        "spawn bystander named fuse-server: still Text file busy after 20 attempts — \
-         the copy is being held open by something else"
-    )
+    // DIAG probe build: a logging wrapper instead of a bare sleep
+    // copy — every exec of this path appends argv + ppid, so a
+    // mysterious second execution names its launcher.
+    let script = "#!/bin/sh\nprintf 'exec argv=[%s] ppid=%s\\n' \"$*\" \"$PPID\" >> \"$0.trace\"\nexec /usr/bin/sleep \"$@\"\n";
+    std::fs::write(&faux, script).expect("write wrapper fuse-server");
+    std::fs::set_permissions(&faux, std::fs::Permissions::from_mode(0o755)).expect("chmod wrapper");
+    Command::new(&faux).arg("120").spawn().expect("spawn bystander wrapper")
 }
 
 fn write_state_with_pid(
@@ -431,6 +422,20 @@ fn restart_spares_processes_that_mention_fuse_server() {
     let bystander_alive = bystander.try_wait().map(|w| w.is_none()).unwrap_or(false);
     let bystander_status = bystander.wait().expect("wait bystander");
     eprintln!("DIAG bystander status: {bystander_status:?}");
+    if let Ok(trace) = std::fs::read_to_string(dir.path().join("fuse-server.trace")) {
+        eprintln!("DIAG bystander exec trace:\n{trace}");
+    }
+    if let Ok(out) = std::process::Command::new("/usr/bin/sleep").arg("--version").output() {
+        eprintln!(
+            "DIAG /usr/bin/sleep --version: rc={} stdout={} stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    if let Ok(md) = std::fs::symlink_metadata("/usr/bin/sleep") {
+        eprintln!("DIAG /usr/bin/sleep metadata: {md:?}");
+    }
     if let Ok(ps) = std::process::Command::new("ps").args(["-ef"]).output() {
         eprintln!("DIAG ps:\n{}", String::from_utf8_lossy(&ps.stdout));
     }
