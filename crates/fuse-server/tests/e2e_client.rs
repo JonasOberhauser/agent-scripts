@@ -983,3 +983,53 @@ fn restart_adopts_the_surviving_daemon_end_to_end() {
     let _ = server.kill();
     let _ = server.wait();
 }
+
+/// DIAG (probe build only — always fails): establish what a renamed
+/// copy of /usr/bin/sleep does on THIS runner. The e2e regression
+/// fails only when the bystander is an ELF copy of sleep; a wrapper
+/// script passes. Print: sleep --version, file metadata, and the
+/// bounded exec of a copied-and-renamed sleep.
+#[test]
+fn diag_renamed_sleep_copy() {
+    if let Ok(out) = std::process::Command::new("/usr/bin/sleep").arg("--version").output() {
+        eprintln!(
+            "DIAG sleep --version: rc={} out={:?} err={:?}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    if let Ok(md) = std::fs::symlink_metadata("/usr/bin/sleep") {
+        eprintln!("DIAG sleep metadata: {md:?}");
+    }
+    for (label, name) in [("renamed", "fuse-server"), ("unrenamed", "sleep")] {
+        let dir = test_tempdir();
+        let path = dir.path().join(name);
+        std::fs::copy("/usr/bin/sleep", &path).expect("copy sleep");
+        let mut child = Command::new(&path)
+            .arg("120")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn copy");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while child.try_wait().expect("poll copy").is_none()
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let still_running = child.try_wait().expect("re-poll copy").is_none();
+        if still_running {
+            let _ = child.kill();
+        }
+        let out = child.wait_with_output().expect("collect copy output");
+        eprintln!(
+            "DIAG {label} copy: still_running_after_3s={still_running} status={:?} \
+             stdout={:?} stderr={:?}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(false, "DIAG intentional failure — read the output above");
+}
