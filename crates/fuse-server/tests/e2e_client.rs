@@ -134,11 +134,31 @@ fn wait_for_socket(path: &Path, what: &str) {
 /// file records THAT path as server_binary — so the pid-reuse guard
 /// (cmdline argv[0] must name the recorded binary) verifies and the
 /// NamedPid branch fires, exactly as with a real recorded server.
+/// The kit's stand-in binary, resolved from the shared target dir:
+/// the fixture SOURCE for sacrificial/bystander processes. It is a
+/// standalone ELF (no argv[0] dispatch), its Stayer mode runs until
+/// SIGTERM, and `--version` answers the client's probe fast. The old
+/// fixtures copied /usr/bin/sleep — which ubuntu-26.04's uutils
+/// coreutils replaced with an argv[0]-dispatching multi-call symlink:
+/// a copy renamed to "fuse-server" died at spawn ("coreutils:
+/// unknown program", exit 1) and the bystander pin failed on every
+/// current runner.
+fn fake_fused_binary() -> std::path::PathBuf {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/fake-fused");
+    assert!(p.exists(), "fake-fused not built (cargo build --workspace): {}", p.display());
+    p
+}
+
+/// The recorded server as a fake-fused copy (Stayer: alive until the
+/// client's NamedPid kill). `server_binary` in the state file names
+/// this path; the client's binary resolution probes it (`--version`:
+/// incompatible token, fast exit) and substitutes the sibling —
+/// exactly the branch the sleep fixtures used to drive.
 fn sacrificial_server_pid_as(dir: &Path, name: &str) -> (std::process::Child, String) {
     let bin = dir.join(name);
-    std::fs::copy("/usr/bin/sleep", &bin).expect("copy sleep as sacrificial server");
+    std::fs::copy(fake_fused_binary(), &bin).expect("copy fake-fused as sacrificial server");
     for attempt in 0..20 {
-        match Command::new(&bin).arg("120").spawn() {
+        match Command::new(&bin).spawn() {
             Ok(child) => return (child, bin.to_string_lossy().into_owned()),
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -155,12 +175,12 @@ fn sacrificial_server_pid_as(dir: &Path, name: &str) -> (std::process::Child, St
 /// standing regression.
 fn fuse_server_named_bystander(dir: &Path) -> std::process::Child {
     let faux = dir.join("fuse-server");
-    std::fs::copy("/usr/bin/sleep", &faux).expect("copy sleep as fuse-server");
+    std::fs::copy(fake_fused_binary(), &faux).expect("copy fake-fused as fuse-server");
     // ETXTBSY: exec of a file the filesystem still holds from the copy
     // just before — a classic just-written-then-exec'd transient on
     // shared-runner storage. Bounded retry rather than a race.
     for attempt in 0..20 {
-        match Command::new(&faux).arg("120").spawn() {
+        match Command::new(&faux).spawn() {
             Ok(child) => return child,
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
                 std::thread::sleep(std::time::Duration::from_millis(100));
