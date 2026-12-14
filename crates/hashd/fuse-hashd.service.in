@@ -1,0 +1,31 @@
+# /etc/systemd/system/fuse-hashd.service — TEMPLATE, do not install raw.
+#
+# The helper itself: unprivileged uid, exactly ONE capability — enough
+# to follow /proc/<pid>/map_files (kernel fs/proc/base.c) and nothing
+# else. Started by systemd on demand when a client connects to
+# fuse-hashd.socket; restarts freely, never blocks server updates.
+#
+# The User= value below is a placeholder, filled by `hashd
+# --print-unit`. The capability opens the kernel's map_files gate, but
+# reaching /proc/<pid> at all is the ordinary ptrace rule — same uid
+# or CAP_SYS_PTRACE, and this unit grants neither a second capability
+# nor a second account. So hashd must run as the account whose
+# processes it hashes (the one running the fuse-server / the agent
+# stack). Render the unit for that account, run UNPRIVILEGED so the
+# name is the stack owner's, not root's:
+#
+#   hashd --print-unit | sudo tee /etc/systemd/system/fuse-hashd.service
+
+[Unit]
+Description=FUSE gatekeeper package-hash helper
+
+[Service]
+Type=simple
+User={{USER}}
+AmbientCapabilities=CAP_CHECKPOINT_RESTORE
+CapabilityBoundingSet=CAP_CHECKPOINT_RESTORE
+ExecStart=/usr/local/bin/hashd --socket /run/fuse-hashd.sock
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
