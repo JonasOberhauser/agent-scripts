@@ -1031,5 +1031,5 @@ fn diag_renamed_sleep_copy() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    assert!(false, "DIAG intentional failure — read the output above");
+    panic!("DIAG intentional failure — read the output above");
 }
