@@ -176,3 +176,62 @@ except Exception as e:
          write permission on the socket file):\nstdout: {stdout}\nstderr: {stderr}"
     );
 }
+
+#[test]
+fn print_unit_renders_the_service_for_the_current_user() {
+    // The old checked-in unit hardcoded the developer's account in
+    // `User=`. `--print-unit` must render the unit for whoever runs
+    // it, keep the one-capability guards, leak no placeholder — and
+    // start no daemon. Bounded on purpose: a regressed flag dispatch
+    // would turn the child into a daemon (it happily binds a socket
+    // named "--print-unit" and listens forever), which would hang an
+    // unbounded harness — the watchdog kills it at the deadline and
+    // the exit-status assert names the hang instead.
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hashd"))
+        .arg("--print-unit")
+        // A broken dispatch binds its "<flag>" socket in here — a
+        // tempdir, not the repo tree.
+        .current_dir(dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn hashd --print-unit");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().expect("poll hashd --print-unit").is_none() && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    if child.try_wait().expect("re-poll hashd --print-unit").is_none() {
+        let _ = child.kill();
+    }
+    let out = child.wait_with_output().expect("collect hashd --print-unit output");
+    assert!(
+        out.status.success(),
+        "--print-unit must exit 0 promptly; a deadline kill means the \
+         flag fell back to daemon mode (it would never exit on its own); \
+         stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let me = String::from_utf8_lossy(
+        &Command::new("id")
+            .arg("-un")
+            .output()
+            .expect("run id -un from the test")
+            .stdout,
+    )
+    .trim()
+    .to_string();
+    assert!(
+        text.contains(&format!("\nUser={me}\n")),
+        "the unit must name the invoking account {me:?}:\n{text}"
+    );
+    assert!(!text.contains("{{"), "placeholder leaked:\n{text}");
+    assert!(
+        text.contains("AmbientCapabilities=CAP_CHECKPOINT_RESTORE")
+            && text.contains("CapabilityBoundingSet=CAP_CHECKPOINT_RESTORE")
+            && text.contains("ExecStart=/usr/local/bin/hashd --socket /run/fuse-hashd.sock"),
+        "the capability and ExecStart contract must survive rendering:\n{text}"
+    );
+}
