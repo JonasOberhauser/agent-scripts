@@ -409,7 +409,8 @@ fn restart_spares_processes_that_mention_fuse_server() {
     with_state_file_in(dir.path(), || {
         write_state_with_pid(dir.path(), &dead_socket, None, sacrificial.id(), &sacrificial_bin);
         // Bounded by the client's own 10s server wait.
-        let _ = run_client(&dead_socket, &["restart"]);
+        let (out, err, code) = run_client(&dead_socket, &["restart"]);
+        eprintln!("DIAG client exit={code}\nDIAG stdout:\n{out}\nDIAG stderr:\n{err}");
     });
     let sacrificial_gone = sacrificial.try_wait().map(|w| w.is_some()).unwrap_or(false);
     let _ = sacrificial.kill();
@@ -428,8 +429,14 @@ fn restart_spares_processes_that_mention_fuse_server() {
         "an innocent process whose argv merely mentions fuse-server was killed by restart"
     );
     let bystander_alive = bystander.try_wait().map(|w| w.is_none()).unwrap_or(false);
-    let _ = bystander.kill();
-    let _ = bystander.wait();
+    let bystander_status = bystander.wait().expect("wait bystander");
+    eprintln!("DIAG bystander status: {bystander_status:?}");
+    if let Ok(ps) = std::process::Command::new("ps").args(["-ef"]).output() {
+        eprintln!("DIAG ps:\n{}", String::from_utf8_lossy(&ps.stdout));
+    }
+    if let Ok(log) = std::fs::read_to_string("/tmp/fuse-gatekeeper.log") {
+        eprintln!("DIAG server log:\n{log}");
+    }
     assert!(
         bystander_alive,
         "a bystander process NAMED fuse-server was killed by restart — \
