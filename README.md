@@ -238,7 +238,8 @@ Error: pending access 7 has no package hash — hashd unreachable — No such fi
   sudo systemd-run --unit=fuse-hashd /usr/local/bin/hashd --socket /run/fuse-hashd.sock
 Or install it permanently (one-time, root):
   sudo install -m 755 target/{debug,release}/hashd /usr/local/bin/hashd
-  sudo install -m 644 crates/hashd/fuse-hashd.socket crates/hashd/fuse-hashd.service /etc/systemd/system/
+  /usr/local/bin/hashd --print-unit | sudo tee /etc/systemd/system/fuse-hashd.service >/dev/null
+  sudo install -m 644 crates/hashd/fuse-hashd.socket /etc/systemd/system/
   sudo systemctl daemon-reload && sudo systemctl enable --now fuse-hashd.socket
 ```
 
@@ -251,9 +252,20 @@ Deploying the helper (root once at install; systemd owns the socket,
 the service carries exactly one capability; no polkit):
 
 ```sh
-sudo install -m 644 crates/hashd/fuse-hashd.socket crates/hashd/fuse-hashd.service /etc/systemd/system/
+sudo install -m 755 target/{debug,release}/hashd /usr/local/bin/hashd
+/usr/local/bin/hashd --print-unit | sudo tee /etc/systemd/system/fuse-hashd.service >/dev/null
+sudo install -m 644 crates/hashd/fuse-hashd.socket /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now fuse-hashd.socket
 ```
+
+The service unit is rendered, not checked in: `hashd --print-unit`
+fills `User=` with the invoking account (run it unprivileged, pipe
+through sudo). The capability satisfies the kernel's map_files gate,
+but reading `/proc/<pid>` is still the ordinary ptrace same-uid rule —
+no `CAP_SYS_PTRACE` is granted — so hashd must run as the account
+whose processes it hashes. The checked-in
+`crates/hashd/fuse-hashd.service.in` is the template; installing it
+raw would fail at service start.
 
 The technical reason for a missing hash only goes to the server log.
 

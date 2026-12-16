@@ -32,9 +32,16 @@
 //! socket, the service carries exactly one capability):
 //!
 //! ```sh
-//! sudo install -m 644 fuse-hashd.socket fuse-hashd.service /etc/systemd/system/
+//! sudo install -m 755 target/{debug,release}/hashd /usr/local/bin/hashd
+//! hashd --print-unit | sudo tee /etc/systemd/system/fuse-hashd.service >/dev/null
+//! sudo install -m 644 fuse-hashd.socket /etc/systemd/system/
 //! sudo systemctl daemon-reload && sudo systemctl enable --now fuse-hashd.socket
 //! ```
+//!
+//! `--print-unit` renders `fuse-hashd.service.in` (this directory) for
+//! the INVOKING account: `User=` must be the account whose processes
+//! get hashed — the capability covers the map_files gate, but
+//! /proc/<pid> access is still the ptrace same-uid rule.
 //!
 //! Until next restart (transient, no unit files, no polkit):
 //!
@@ -76,6 +83,60 @@ fn nix_uid() -> u32 {
         .and_then(|p| p.status())
         .map(|st| st.euid)
         .unwrap_or(0)
+}
+
+/// The service-unit template, checked in next to this source: `User=`
+/// carries [`USER_PLACEHOLDER`], filled by `--print-unit`.
+const SERVICE_UNIT_TEMPLATE: &str = include_str!("../fuse-hashd.service.in");
+
+/// The `User=` hole in [`SERVICE_UNIT_TEMPLATE`].
+const USER_PLACEHOLDER: &str = "{{USER}}";
+
+/// The unit for `user`: the placeholder filled, every other byte
+/// identical to the template.
+fn render_service_unit(user: &str) -> String {
+    SERVICE_UNIT_TEMPLATE.replace(USER_PLACEHOLDER, user)
+}
+
+/// The account name for a rendered unit: the invoking user, from
+/// `id -un` (libc-backed). Env vars lie (sudo, shells), and systemd
+/// resolves the name at service start — it must be real.
+fn current_user() -> Result<String, String> {
+    let out = std::process::Command::new(ID_BIN)
+        .arg(ID_UNAME_ARG)
+        .output()
+        .map_err(|e| format!("cannot run `id -un`: {e}"))?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || name.is_empty() {
+        return Err(format!(
+            "`id -un` failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(name)
+}
+
+/// `hashd --print-unit`: render the service unit for the INVOKING
+/// account and exit — no daemon, no socket. Piped through sudo at
+/// install time; run unprivileged so the rendered user is the stack
+/// owner, not root.
+fn print_service_unit() {
+    let user = match current_user() {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("hashd: {e}");
+            std::process::exit(EXIT_FAILURE);
+        }
+    };
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = out
+        .write_all(render_service_unit(&user).as_bytes())
+        .and_then(|()| out.flush())
+    {
+        eprintln!("hashd: cannot print the unit: {e}");
+        std::process::exit(EXIT_FAILURE);
+    }
 }
 
 /// Does THIS process hold the capability the kernel demands (can it
@@ -192,10 +253,19 @@ const EXIT_FAILURE: i32 = 1;
 const CHECK_DELAY_SECS: &str = "2";
 /// The socket flag.
 const SOCKET_FLAG: &str = "--socket";
+/// The unit-rendering flag: render the service unit and exit.
+const PRINT_UNIT_FLAG: &str = "--print-unit";
+/// The account-name lookup (libc-backed; env vars lie).
+const ID_BIN: &str = "id";
+const ID_UNAME_ARG: &str = "-un";
 /// The daemon socket's mode (hashd is a shared helper).
 const SOCKET_MODE: u32 = 0o666;
 
 fn main() {
+    if std::env::args().any(|a| a == PRINT_UNIT_FLAG) {
+        print_service_unit();
+        return;
+    }
     let socket = std::env::args()
         .nth(ARG_PID)
         .filter(|a| a != SOCKET_FLAG)
@@ -305,6 +375,41 @@ mod tests {
             privileges_ok(),
             gate_open,
             "the probe must agree with a direct probe of the map_files gate"
+        );
+    }
+
+    #[test]
+    fn rendered_unit_names_the_user_and_keeps_the_guards() {
+        let unit = render_service_unit("alice");
+        assert!(
+            unit.contains("\nUser=alice\n") && !unit.contains(USER_PLACEHOLDER),
+            "the placeholder must be filled, not leaked: {unit}"
+        );
+        assert_eq!(
+            unit.lines().filter(|l| l.starts_with("User=")).count(),
+            1,
+            "exactly one User= directive: {unit}"
+        );
+        assert!(
+            unit.contains("AmbientCapabilities=CAP_CHECKPOINT_RESTORE")
+                && unit.contains("CapabilityBoundingSet=CAP_CHECKPOINT_RESTORE"),
+            "the one-capability contract must survive rendering: {unit}"
+        );
+        assert!(
+            unit.contains("ExecStart=/usr/local/bin/hashd --socket /run/fuse-hashd.sock"),
+            "ExecStart must stay pinned: {unit}"
+        );
+    }
+
+    #[test]
+    fn current_user_resolves_to_a_real_name() {
+        // Same contract as privileges_probe_returns_bool: any sane
+        // host must answer; a blank or padded name would break the
+        // rendered unit.
+        let u = current_user().expect("`id -un` must resolve on a sane host");
+        assert!(
+            !u.is_empty() && !u.chars().any(char::is_whitespace),
+            "usernames carry no whitespace: {u:?}"
         );
     }
 

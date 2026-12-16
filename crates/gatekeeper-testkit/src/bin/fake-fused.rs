@@ -10,6 +10,13 @@
 //!
 //! `--advertise-version` overrides the Hello version (the
 //! incompatible-vintage pin).
+//!
+//! `--version` answers the client's binary probe (#98) and exits 0
+//! immediately — copies of this binary serve as e2e sacrificial
+//! fixtures, and a probe must never hang. It prints a deliberately
+//! version-INCOMPATIBLE token (0.0.0) so the resolver classifies a
+//! stand-in copy as unusable and substitutes the sibling — the same
+//! branch the old /usr/bin/sleep fixtures took via their "9.4".
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -19,6 +26,10 @@ const ENV_HELLO_VERSION: &str = "FUSE_FAKE_HELLO_VERSION";
 /// Idle park + pacing between oracle lines.
 const IDLE_FOREVER: std::time::Duration = std::time::Duration::from_secs(3600);
 const PACE: std::time::Duration = std::time::Duration::from_secs(1);
+/// What `--version` reports: a valid-looking but INCOMPATIBLE
+/// protocol version, so the client's binary resolution never picks a
+/// stand-in copy as a respawn source.
+const PROBE_LINE: &str = "fake-fused stand-in 0.0.0";
 
 // Necessity: argv walking (skip(1), flag matching loop).
 #[allow(unknown_lints)]
@@ -32,6 +43,10 @@ fn main() {
         match a.as_str() {
             "--oracle-socket" => oracle = args.next(),
             "--advertise-version" => version = args.next().unwrap_or_default(),
+            "--version" => {
+                println!("{PROBE_LINE}");
+                return;
+            }
             _ => {}
         }
     }

@@ -326,7 +326,13 @@ pub fn start_commands(socket: &str, hashd_binary: Option<&str>) -> String {
 }
 
 /// The permanent install commands (one-time, root), run from the
-/// repository directory that contains the hashd crate.
+/// repository root. The service unit is GENERATED, not installed from
+/// the repo: `hashd --print-unit` renders the
+/// `crates/hashd/fuse-hashd.service.in` template with `User=` set to
+/// the INVOKING account (run it unprivileged, pipe through sudo) —
+/// the one capability covers the map_files gate, but `/proc/<pid>`
+/// access is the ptrace same-uid rule, so the unit must name the
+/// account that runs the stack.
 pub fn install_commands() -> String {
     HASHD_INSTALL_HINT.to_string()
 }
@@ -373,9 +379,16 @@ pub fn actionable_error(err: &HashdError, socket: &str, hashd_binary: Option<&st
     }
 }
 
-/// One-time root install commands (from the repo dir).
+/// One-time root install commands (from the repo root). The service
+/// unit is GENERATED, not installed from the repo: `hashd
+/// --print-unit` renders the `crates/hashd/fuse-hashd.service.in`
+/// template with `User=` set to the INVOKING account — the one
+/// capability covers the map_files gate, but `/proc/<pid>` access is
+/// the ptrace same-uid rule, so the unit must name the account that
+/// runs the stack.
 const HASHD_INSTALL_HINT: &str = "sudo install -m 755 target/{debug,release}/hashd /usr/local/bin/hashd\n  \
-     sudo install -m 644 crates/hashd/fuse-hashd.socket crates/hashd/fuse-hashd.service /etc/systemd/system/\n  \
+     /usr/local/bin/hashd --print-unit | sudo tee /etc/systemd/system/fuse-hashd.service >/dev/null\n  \
+     sudo install -m 644 crates/hashd/fuse-hashd.socket /etc/systemd/system/\n  \
      sudo systemctl daemon-reload && sudo systemctl enable --now fuse-hashd.socket";
 /// Retry/socket plumbing inits.
 const PROTO_DEFAULT: libc::c_int = 0;
@@ -642,13 +655,19 @@ mod tests {
     }
 
     #[test]
-    fn install_commands_reference_the_units_from_the_repo_root() {
+    fn install_commands_generate_the_unit_for_the_current_user() {
         let c = install_commands();
         assert!(
-            c.contains("install -m 644 crates/hashd/fuse-hashd.socket")
-                && c.contains("/usr/local/bin/hashd"),
-            "permanent install must ship the binary to the system path and the \
-             units from the repo root:\n{c}"
+            c.contains("/usr/local/bin/hashd --print-unit")
+                && c.contains("crates/hashd/fuse-hashd.socket")
+                && c.contains("sudo systemctl enable --now fuse-hashd.socket"),
+            "permanent install must ship the binary, render the service unit \
+             for the invoking account, and install the socket unit:\n{c}"
+        );
+        assert!(
+            !c.contains("fuse-hashd.service.in"),
+            "never tell the user to install the raw template (its User= is a \
+             placeholder):\n{c}"
         );
     }
 

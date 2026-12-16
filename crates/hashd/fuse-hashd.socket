@@ -5,8 +5,12 @@
 # anything connects. No polkit, no manual starts, no ambient machinery
 # in user sessions.
 #
-# Install together with fuse-hashd.service:
-#   sudo install -m 644 fuse-hashd.socket fuse-hashd.service /etc/systemd/system/
+# Install together with the RENDERED fuse-hashd.service — the
+# checked-in fuse-hashd.service.in is a template; render it for the
+# account that runs the fuse-server (run unprivileged, pipe through
+# sudo):
+#   sudo install -m 644 fuse-hashd.socket /etc/systemd/system/
+#   hashd --print-unit | sudo tee /etc/systemd/system/fuse-hashd.service >/dev/null
 #   sudo systemctl daemon-reload && sudo systemctl enable --now fuse-hashd.socket
 #
 # SocketMode: connect(2) needs WRITE permission on the socket file —
